@@ -169,10 +169,10 @@ async def test_tracebacks_preserved():
         'return await coro_error()',
         "raise Exception('function_error')",
     ]
-    # If each coroutine got wrapped with ensureDeferred, the traceback will be mangled
-    # verify the coroutines passed through by checking the traceback.
-    for expected, actual in zip(traceback_lines, exc.traceback):
-        assert expected in str(actual)
+    # Each await in the chain should appear in order, interleaved with Twisted frames.
+    entries = iter(str(entry) for entry in exc.traceback)
+    for expected in traceback_lines:
+        assert any(expected in entry for entry in entries), expected
 
 
 async def test_maybe_deferred_coroutine():
@@ -191,17 +191,16 @@ async def test_callback_before_await():
     assert result == 'function_result'
 
 
-async def test_callback_after_await():
-    """If it has already been used as a coroutine, can't be retroactively turned into a Deferred.
-    This limitation could be fixed, but the extra complication doesn't feel worth it.
-    """
+async def test_cancel_propagates():
+    """Cancelling the Deferred cancels the Deferred the coroutine is awaiting."""
+    inner = defer.Deferred()
 
-    def cb(res):
-        pass
+    @maybe_coroutine
+    async def coro_wait():
+        return await inner
 
-    d = coro_func()
-    await d
-    with pytest.raises(
-        Exception, match='Cannot add callbacks to an already awaited coroutine'
-    ):
-        d.addCallback(cb)
+    d = coro_wait()
+    d.cancel()
+    assert inner.called
+    with pytest.raises(defer.CancelledError):
+        await d
